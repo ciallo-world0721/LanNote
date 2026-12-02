@@ -3,8 +3,8 @@ import subprocess
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QVBoxLayout)
 
 from disc import lan_ip
 from doc import SharedDoc
@@ -70,21 +70,23 @@ class Panel(QDialog):
         self.body.setWordWrap(True)
         v.addWidget(self.body)
 
+        self.body.linkActivated.connect(self.pick)
+
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch(1)
-        self.go = QPushButton("确认共享")
-        self.cancel = QPushButton("取消")
+        self.go = QPushButton("作为发起人")
+        self.find = QPushButton("作为接收者")
         self.fold = QPushButton("收起")
         self.end = QPushButton("关闭共享")
-        for b in (self.go, self.cancel, self.fold, self.end):
+        for b in (self.go, self.find, self.fold, self.end):
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.NoFocus)
             row.addWidget(b)
         v.addLayout(row)
 
         self.go.clicked.connect(self.confirm)
-        self.cancel.clicked.connect(self.hide)
+        self.find.clicked.connect(self.seek)
         self.fold.clicked.connect(self.hide)
         self.end.clicked.connect(self.share.stop)
 
@@ -105,7 +107,21 @@ class Panel(QDialog):
         )
 
     def confirm(self):
-        self.share.start()
+        self.share.win.flush()
+        if not self.share.start():
+            QMessageBox.information(self, "共享", "先打开一条笔记，再开始共享")
+            return
+        self.refresh()
+
+    def seek(self):
+        self.share.seek()
+        self.refresh()
+
+    def pick(self, iid):
+        p = self.share.peers.get(iid)
+        if not p or p["role"] != "host":
+            return
+        self.share.join(iid)
         self.refresh()
 
     def show_panel(self):
@@ -123,30 +139,46 @@ class Panel(QDialog):
     def refresh(self):
         s = self.share
         if not s.net:
-            self.head.setText("共享「%s」" % s.win.note_name())
+            t = s.win.note_name() if s.win.cur else ""
+            self.head.setText("共享「%s」" % t if t and t != "无标题" else "共享")
             self.net.setText(net_info())
             self.body.hide()
             self.go.show()
-            self.cancel.show()
+            self.find.show()
             self.fold.hide()
             self.end.hide()
+            return
+
+        self.body.show()
+        self.go.hide()
+        self.find.hide()
+        self.fold.show()
+        self.end.show()
+
+        if not s.note:
+            self.head.setText("查找共享")
+            hosts = [(i, p) for i, p in s.peers.items() if p["role"] == "host"]
+            if hosts:
+                lines = ["<span style='color:%s'>●</span> "
+                         "<a href='%s' style='color:#3F7BD6'>%s</a> "
+                         "<span style='color:#A8822C'>发起人</span>"
+                         % (p["color"], i, p["name"]) for i, p in hosts]
+                self.body.setText("局域网里的人<br>" + "<br>".join(lines) +
+                                  "<br><span style='color:#8F897A'>点名字加入</span>")
+            else:
+                self.body.setText("正在搜索…<br><span style='color:#8F897A'>还没看到发起人</span>")
+            self.end.setText("停止查找")
             return
 
         self.head.setText("共享中 ·「%s」· %s" %
                           (s.note["title"] or "无标题",
                            "发起者" if s.role == "host" else "受邀者"))
-        self.body.show()
         if s.peers:
             lines = ["<span style='color:%s'>●</span> %s" % (p["color"], p["name"])
                      for p in s.peers.values()]
-            self.body.setText("已连接<br>" + "<br>".join(lines) +
-                             "<br><span style='color:#8F897A'>后来的人会自动加入</span>")
+            self.body.setText("已连接<br>" + "<br>".join(lines))
         else:
-            self.body.setText("正在搜索…")
-        self.go.hide()
-        self.cancel.hide()
-        self.fold.show()
-        self.end.show()
+            self.body.setText("正在等别人加入…" if s.role == "host" else "正在同步…")
         self.end.setText("关闭共享" if s.role == "host" else "退出共享")
 
 
@@ -194,8 +226,12 @@ class Share:
 
     def start(self):
         if not self.win.cur:
-            self.panel.hide()
-            return
+            if not self.win.draft:
+                return False
+            self.win.cur = self.win.db.create()
+            self.win.draft = False
+            self.win.reload()
+            self.win.page(0)
         self.gone.stop()
         self.note = dict(self.win.db.get(self.win.cur))
         self.iid = new_iid()
@@ -212,6 +248,27 @@ class Share:
         self.say_presence()
         self.win.share_ui()
         log("start note=%s iid=%s" % (self.note["uid"][:8], self.iid))
+        return True
+
+    def seek(self):
+        self.gone.stop()
+        self.iid = new_iid()
+        self.started = now_ms()
+        self.role = ""
+        self.host = ""
+        self.net = NetThread(self.iid, self.name, self.inbox, log, DISC_PORT)
+        self.net.start()
+        self.say_hello()
+        self.say_presence()
+        self.win.share_ui()
+        log("seek iid=%s" % self.iid)
+
+    def join(self, iid):
+        self.host = iid
+        self.net.post_to(iid, NEED)
+
+    def on(self, nid):
+        return bool(self.note) and self.note["id"] == nid
 
     def stop(self):
         if not self.net:
@@ -257,7 +314,7 @@ class Share:
             self.net.post(UPD, data=b64(b))
 
     def my_note(self):
-        return self.win.db.get(self.win.cur)["uid"] if self.win.cur else ""
+        return self.note["uid"] if self.note else ""
 
     def say_hello(self):
         self.net.post(HELLO, iid=self.iid, name=self.name, color=self.color,
@@ -310,9 +367,13 @@ class Share:
         elif k == "note":
             self.take_note(d)
         elif k == "end":
+            if d["iid"] != self.host:
+                return
             log("end from host")
             self.finish()
         elif k == "upd":
+            if not self.sdoc:
+                return
             data = unb64(d["data"])
             if self.win.br:
                 self.win.br.apply_remote(data)
@@ -320,7 +381,7 @@ class Share:
                 self.sdoc.apply(data)
         elif k == "cur":
             self.curs[d["iid"]] = (d["cur"], d.get("sel"), d["name"], d["color"])
-            if self.layer and self.peers.get(d["iid"], {}).get("note") == self.note["uid"]:
+            if self.layer and self.peers.get(d["iid"], {}).get("note") == self.my_note():
                 self.layer.put(d["iid"], d["cur"], d.get("sel"), d["name"], d["color"])
 
     def take_hello(self, d):
@@ -339,37 +400,30 @@ class Share:
         self.panel.refresh()
 
     def elect(self):
-        cands = [(self.started, self.iid)] if self.role == "host" else []
-        for i, p in self.peers.items():
-            if p["role"] == "host" and p["started"]:
-                cands.append((p["started"], i))
+        if self.role != "host":
+            return
+        # 两台机器同时点发起人：started 早的留着，同一毫秒就比 iid
+        cands = [(p["started"], i) for i, p in self.peers.items()
+                 if p["role"] == "host" and p["started"]]
         if not cands:
             return
-        _, i = min(cands)
-        if i == self.iid:
-            if self.role != "host":
-                self.role = "host"
-                self.host = self.iid
-                self.say_hello()
+        t, i = min(cands)
+        if (self.started, self.iid) <= (t, i):
             return
-        if self.role == "host":
-            log("lose host to %s" % i)
-            self.role = "guest"
-            self.mute = True
-            self.synced = False
-            self.say_hello()
-        if self.host != i:
-            self.host = i
-            self.synced = False
-        if not self.synced:
-            self.net.post(NEED, note=self.note["uid"])
+        log("lose host to %s" % i)
+        self.role = "guest"
+        self.host = i
+        self.mute = True
+        self.synced = False
+        self.say_hello()
+        self.net.post_to(i, NEED)
 
     def take_presence(self, d):
         p = self.peers.get(d["iid"])
         if p is None:
             p = self.peers[d["iid"]] = {"started": 0}
         p.update(name=d["name"], color=d["color"], note=d["note"], role=d["role"])
-        if d["note"] != self.note["uid"]:
+        if d["note"] != self.my_note():
             self.curs.pop(d["iid"], None)
             if self.layer:
                 self.layer.drop(d["iid"])
@@ -409,6 +463,7 @@ class Share:
         self.win.db.save(nid, self.note["title"], self.sdoc.t())
         self.mute = False
         self.synced = True
+        self.role = "guest"
         log("join note=%s %d chars" % (d["note"][:8], len(self.sdoc.t())))
         if self.win.cur != nid:
             self.win.pick(nid)
@@ -428,7 +483,7 @@ class Share:
     def replay(self):
         # 切回共享笔记时把最后收到的光标补上，不然对方不动鼠标就看不见
         for iid, (cur, sel, name, color) in self.curs.items():
-            if self.peers.get(iid, {}).get("note") == self.note["uid"]:
+            if self.peers.get(iid, {}).get("note") == self.my_note():
                 self.layer.put(iid, cur, sel, name, color)
 
     def cur_moved(self):

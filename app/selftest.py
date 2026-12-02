@@ -180,16 +180,16 @@ def main():
 
     h.share.start()
     pump(app)
-    new_uid = "e" * 32
+    other_uid = "e" * 32
     h.share.role = "guest"
-    h.share.synced = True
-    h.share.heard("hello", iid="aaaa0000", name="A", color="#3F7BD6",
-                  note=h.share.note["uid"], role="host", started=h.share.started - 1000)
-    h.share.take_note({"iid": "aaaa0000", "note": new_uid, "title": "新 host",
-                       "color": "sky", "data": b64(snap(new_uid, "新 host 正文"))})
-    pump(app)
-    ok("host 换了以后改投到新笔记", h.share.note["uid"] == new_uid and
-       st.by_uid(new_uid)["content"] == "新 host 正文")
+    h.share.host = "aaaa0000"
+    h.share.heard("hello", iid="cccc0000", name="别人", color="#3F7BD6",
+                  note=other_uid, role="host", started=h.share.started - 1000)
+    ok("受邀者不被别的发起人拉走", h.share.role == "guest" and h.share.host == "aaaa0000",
+       (h.share.role, h.share.host))
+    h.share.take_note({"iid": "cccc0000", "note": other_uid, "title": "路过的笔记",
+                       "color": "sky", "data": b64(snap(other_uid, "路过的正文"))})
+    ok("不是自己那一端的 NOTE 直接丢掉", st.by_uid(other_uid) is None)
     h.share.stop()
     pump(app)
 
@@ -211,6 +211,50 @@ def main():
     pump(app)
 
     ok("会话全停掉", not h.share.live and not h.me.live)
+
+    h.new()
+    pn.show_panel()
+    pn.go.click()
+    pump(app)
+    ok("＋之后不写标题也能发起共享",
+       h.share.live and h.share.role == "host" and h.cur and h.share.note["id"] == h.cur,
+       (h.cur, h.share.role))
+    ok("空笔记共享后侧栏里有一条", h.find(h.cur) is not None)
+    ok("顶栏显示共享中", h.btnShare.text() == "共享中")
+    h.share.stop()
+    pump(app)
+
+    h.new()
+    h.share.seek()
+    pump(app)
+    ok("接收者不开笔记也能查找",
+       h.share.live and not h.share.note and h.btnShare.text() == "查找中")
+    ok("查找时本地没有共享笔记", h.br is None)
+    pn.show_panel()
+    ok("还没人时显示正在搜索", "正在搜索" in pn.body.text(), pn.body.text())
+    hu = "f" * 32
+    h.share.heard("hello", iid="ffff0001", name="阿柯", color="#D08A2E",
+                  note=hu, role="host", started=1)
+    ok("查找界面列出发起人名字", "阿柯" in pn.body.text(), pn.body.text())
+    ok("没点名字之前不加入", h.share.note is None)
+    pn.pick("ffff0001")
+    h.share.take_note({"iid": "ffff0001", "note": hu, "title": "他的笔记",
+                       "color": "mint", "data": b64(snap(hu, "对方正文"))})
+    pump(app)
+    ok("点名字加入后打开对方的笔记",
+       h.share.role == "guest" and h.share.note["uid"] == hu
+       and st.by_uid(hu)["content"] == "对方正文", h.share.role)
+    ok("加入后编辑区接上对方的正文", h.br is not None and h.text.toPlainText() == "对方正文")
+    pn.show_panel()
+    ok("加入后按钮是退出共享", pn.end.text() == "退出共享", pn.end.text())
+    h.share.stop()
+    pump(app)
+
+    st3 = Store(str(tmp / "blank.db"))
+    h3 = Home(st3)
+    ok("没有笔记时发起人不启动", h3.share.start() is False and not h3.share.live)
+    h3.close()
+    st3.close()
 
     h.share.start()
     pump(app)

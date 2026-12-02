@@ -10,10 +10,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = [sys.executable, os.path.abspath(__file__), "--bot", "--title", "共享冒烟"]
 
 
-def spawn(name, text, db, die=False):
+def spawn(name, text, db, die=False, seek=False):
     cmd = BASE + ["--name", name, "--text", text, "--db", db]
     if die:
         cmd.append("--die")
+    if seek:
+        cmd.append("--seek")
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", cwd=HERE)
 
@@ -41,11 +43,23 @@ def bot(a):
     h.flush()
 
     res = {"name": a.name, "role": "", "peers": 0, "note": "", "text": "",
-           "db": "", "live": None, "fold_live": None}
+           "db": "", "live": None, "fold_live": None, "early": ""}
 
     def share():
         h.ask_share()
-        h.share.panel.confirm()
+        if a.seek:
+            h.share.panel.seek()
+        else:
+            h.share.panel.confirm()
+
+    def early():
+        res["early"] = h.share.role
+
+    def pick_host():
+        for iid, p in h.share.peers.items():
+            if p["role"] == "host":
+                h.share.panel.pick(iid)
+                return
 
     def fold():
         h.share.panel.fold.click()
@@ -62,7 +76,7 @@ def bot(a):
         h.text.insertPlainText("B插一句")
 
     def snap():
-        if h.share.live:
+        if h.share.live and h.share.note:
             res["role"] = h.share.role
             res["peers"] = len(h.share.peers)
             res["note"] = h.share.note["uid"]
@@ -92,17 +106,20 @@ def bot(a):
             QTimer.singleShot(11000, collect)
     else:
         QTimer.singleShot(0, share)
-        QTimer.singleShot(3000, prepend)
-        QTimer.singleShot(7000, snap)
+        if a.seek:
+            QTimer.singleShot(2000, early)
+            QTimer.singleShot(2300, pick_host)
+        QTimer.singleShot(3500, prepend)
+        QTimer.singleShot(6000, snap)
         QTimer.singleShot(11500, collect)
     return app.exec()
 
 
-def run(die):
+def run(die, seek=True):
     tmp = tempfile.mkdtemp(prefix="lannote-net-")
     a = spawn("A", "A的正文", os.path.join(tmp, "A.db"), die)
     time.sleep(1.5)
-    b = spawn("B", "B自己的笔记", os.path.join(tmp, "B.db"))
+    b = spawn("B", "B自己的笔记", os.path.join(tmp, "B.db"), seek=seek)
     outs = []
     for p in (a, b):
         out, _ = p.communicate(timeout=60)
@@ -126,9 +143,9 @@ def run(die):
     print("---- 结果")
     for n in ("A", "B"):
         d = res.get(n, {})
-        print("  %s role=%s peers=%s note=%s live=%s 字符=%d" %
+        print("  %s role=%s peers=%s note=%s live=%s early=%s 字符=%d" %
               (n, d.get("role"), d.get("peers"), d.get("note", "")[:8],
-               d.get("live"), len(d.get("text", ""))))
+               d.get("live"), d.get("early"), len(d.get("text", ""))))
     return res, outs
 
 
@@ -154,7 +171,8 @@ def main():
     b = res.get("B", {})
     bad += report("A 关共享", [
         ("两进程都连上", a.get("peers") == 1 and b.get("peers") == 1),
-        ("B 当受邀者加入", b.get("role") == "guest"),
+        ("B 先自己在查找，没被自动拉进去", not b.get("early")),
+        ("B 点发起人名字后加入", b.get("role") == "guest"),
         ("B 打开的 uid 是 A 那条", a.get("note") and a.get("note") == b.get("note")),
         ("收起面板后共享没停", a.get("fold_live") is True),
         ("正文双向收敛", a.get("text") == b.get("text") != ""),
@@ -171,6 +189,16 @@ def main():
         ("B 保留了双方正文", all(s in b.get("db", "") for s in ("A的正文", "B插一句"))),
     ], outs)
 
+    res, outs = run(die=False, seek=False)
+    a = res.get("A", {})
+    b = res.get("B", {})
+    bad += report("两边都点发起人", [
+        ("started 早的留下当发起人", a.get("role") == "host"),
+        ("晚的那个降成受邀者", b.get("role") == "guest"),
+        ("两边落到同一条", a.get("note") and a.get("note") == b.get("note")),
+        ("最后正文一致", a.get("db") and a.get("db") == b.get("db") == a.get("text")),
+    ], outs)
+
     return 1 if bad else 0
 
 
@@ -183,5 +211,6 @@ if __name__ == "__main__":
         ap.add_argument("--title", default="共享冒烟")
         ap.add_argument("--text", default="")
         ap.add_argument("--die", action="store_true")
+        ap.add_argument("--seek", action="store_true")
         sys.exit(bot(ap.parse_args()))
     sys.exit(main())

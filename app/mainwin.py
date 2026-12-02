@@ -539,7 +539,7 @@ class Home(QWidget):
         if box.clickedButton() is not ok:
             return
 
-        if self.share.live and self.share.note["id"] == nid:
+        if self.share.on(nid):
             self.share.stop()
         if nid == self.cur:
             self.tm.stop()
@@ -565,7 +565,7 @@ class Home(QWidget):
     def save(self):
         t = self.title.text().strip()
         c = self.text.toPlainText()
-        if self.share.live and self.share.note["id"] == self.cur:
+        if self.share.on(self.cur):
             c = self.share.sdoc.t()
         if not self.cur:
             if not t and not c.strip():
@@ -573,7 +573,7 @@ class Home(QWidget):
             self.cur = self.db.create()
             self.draft = False
         elif not t and not c.strip():
-            if self.share.live and self.share.note["id"] == self.cur:
+            if self.share.on(self.cur):
                 self.db.save(self.cur, t, c)
                 return
             self.tm.stop()
@@ -592,7 +592,7 @@ class Home(QWidget):
             return
 
         self.db.save(self.cur, t, c)
-        if self.share.live and self.share.note["id"] == self.cur:
+        if self.share.on(self.cur):
             self.share.note["title"] = t
             self.share.note["color"] = self.db.get(self.cur)["color"]
         if self.item is None:
@@ -623,7 +623,7 @@ class Home(QWidget):
 
     def attach(self):
         self.detach()
-        if not self.share.live or not self.cur:
+        if not self.share.live or not self.share.note or not self.cur:
             return
         if self.db.get(self.cur)["uid"] != self.share.note["uid"]:
             return
@@ -671,9 +671,6 @@ class Home(QWidget):
             self.share.panel.show_panel()
             return
         self.flush()
-        if not self.cur:
-            QMessageBox.information(self, "LanNote", "先打开一条笔记")
-            return
         self.share.panel.show_panel()
 
     def rename(self):
@@ -693,7 +690,10 @@ class Home(QWidget):
 
     def share_ui(self):
         live = self.share.live
-        self.btnShare.setText("共享中" if live else "共享")
+        txt = "共享"
+        if live:
+            txt = "共享中" if self.share.note else "查找中"
+        self.btnShare.setText(txt)
         self.btnShare.setProperty("on", "true" if live else "false")
         self.btnShare.style().unpolish(self.btnShare)
         self.btnShare.style().polish(self.btnShare)
@@ -727,7 +727,7 @@ class Home(QWidget):
 
     def recolor(self, nid, key):
         self.db.set_color(nid, key)
-        if self.share.live and self.share.note["id"] == nid:
+        if self.share.on(nid):
             self.share.note["color"] = key
         self.reload()
         it = self.find(nid)
